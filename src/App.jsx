@@ -61,7 +61,8 @@ export default function App() {
           position: 'relative',
           zIndex: 10,
           width: '100%',
-          maxWidth: '760px',
+          maxWidth: '960px',
+          minHeight: '560px',
           backgroundColor: 'var(--bg-glass)',
           backdropFilter: 'blur(16px)',
           WebkitBackdropFilter: 'blur(16px)',
@@ -71,29 +72,32 @@ export default function App() {
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
+          justifyContent: 'space-between',
         }}
       >
         {/* Minimal Top Header — Only PDFPageKite Logo */}
-        <header
-          style={{
-            padding: '18px 28px',
-            borderBottom: '1px solid var(--border-subtle)',
-            backgroundColor: 'rgba(255, 255, 255, 0.72)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
+          <header
+            style={{
+              padding: '20px 36px',
+              borderBottom: '1px solid var(--border-subtle)',
+              backgroundColor: 'rgba(255, 255, 255, 0.72)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+        }}
         >
-          <BrandLogo size={30} />
+          <BrandLogo size={32} />
         </header>
 
         {/* Main Workbench Body */}
         <div
           style={{
-            padding: '28px 28px 32px',
+            flex: 1,
+            padding: '34px 36px 38px',
             display: 'flex',
             flexDirection: 'column',
-            gap: '22px',
+            justifyContent: 'center',
+            gap: '26px',
           }}
         >
           {/* Hero Title + Privacy Line + Dual-Mode Segmented Switcher */}
