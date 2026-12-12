@@ -1,4 +1,4 @@
-# PDFPageKite — Internal Engineering Reference (`v1.0.0`)
+# PDFPageKite - Internal Engineering Reference (`v1.0.0`)
 
 **Private Staging Repository (`pdf-paperkite-dev`)**  
 *Zero server storage — Your data remains Yours.*
