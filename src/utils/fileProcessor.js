@@ -1,6 +1,11 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import * as XLSX from 'xlsx';
 import mammoth from 'mammoth';
+import JSZip from 'jszip';
+import * as pdfjsLib from 'pdfjs-dist';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 export function formatBytes(bytes) {
   if (!bytes || bytes === 0) return '0 B';
@@ -36,16 +41,17 @@ export function getAvailableFormats(file) {
 
   const matrix = {
     image: [
-      { id: 'pdf', label: 'PDF Document', ext: 'pdf', desc: 'Embed image onto an A4/fitted PDF sheet' },
+      { id: 'pdf', label: 'PDF Document', ext: 'pdf', desc: 'Embed image onto a crisp PDF sheet' },
       { id: 'webp', label: 'WEBP Image', ext: 'webp', desc: 'Modern lightweight web raster format' },
       { id: 'jpg', label: 'JPEG Image', ext: 'jpg', desc: 'Universal compressed photographic format' },
       { id: 'png', label: 'PNG Image', ext: 'png', desc: 'Lossless raster graphic with transparency' },
     ],
     pdf: [
+      { id: 'png', label: 'PNG Images', ext: 'png', desc: 'Render PDF pages as crisp lossless PNGs (.zip if multi-page)' },
+      { id: 'jpg', label: 'JPEG Images', ext: 'jpg', desc: 'Render PDF pages as lightweight JPGs (.zip if multi-page)' },
       { id: 'pdf-optimized', label: 'Clean PDF', ext: 'pdf', desc: 'Re-serialized PDF without incremental bloat' },
-      { id: 'txt', label: 'Plain Text', ext: 'txt', desc: 'Extract readable metadata & text structure' },
-      { id: 'html', label: 'HTML Summary', ext: 'html', desc: 'Portable web inspection sheet for the PDF' },
-      { id: 'json', label: 'JSON Metadata', ext: 'json', desc: 'Page count, dimensions & document manifest' },
+      { id: 'txt', label: 'Plain Text', ext: 'txt', desc: 'Extract readable text across all PDF pages' },
+      { id: 'json', label: 'JSON Metadata', ext: 'json', desc: 'Page count, dimensions & extracted text' },
     ],
     docx: [
       { id: 'pdf', label: 'PDF Document', ext: 'pdf', desc: 'Typeset extracted document text into PDF' },
@@ -94,7 +100,6 @@ async function createTextPdf(title, bodyText) {
   let page = pdfDoc.addPage([pageWidth, pageHeight]);
   let y = pageHeight - margin;
 
-  // Document Header
   page.drawText(title.slice(0, 72), {
     x: margin,
     y,
@@ -104,7 +109,6 @@ async function createTextPdf(title, bodyText) {
   });
   y -= 26;
 
-  // Sanitize characters outside WinAnsi encoding for StandardFonts
   const safeText = (bodyText || 'Empty document')
     .replace(/\r\n/g, '\n')
     .replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, '?');
@@ -185,23 +189,26 @@ function loadImageFromFile(file) {
   });
 }
 
-// Helper: Convert image via HTML5 Canvas
+// Helper: Convert Image -> PDF / PNG / JPG / WEBP
 async function convertImageFormat(file, targetExt, quality = 0.88) {
   const img = await loadImageFromFile(file);
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+
   const canvas = document.createElement('canvas');
-  canvas.width = img.naturalWidth || img.width;
-  canvas.height = img.naturalHeight || img.height;
+  canvas.width = width;
+  canvas.height = height;
 
   const ctx = canvas.getContext('2d');
-  if (targetExt === 'jpg' || targetExt === 'jpeg') {
+  if (targetExt === 'jpg' || targetExt === 'jpeg' || targetExt === 'pdf') {
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillRect(0, 0, width, height);
   }
-  ctx.drawImage(img, 0, 0);
+  ctx.drawImage(img, 0, 0, width, height);
 
   if (targetExt === 'pdf') {
-    const pngDataUrl = canvas.toDataURL('image/png');
-    const pngBytes = await fetch(pngDataUrl).then((r) => r.arrayBuffer());
+    const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    const pngBytes = await pngBlob.arrayBuffer();
     const pdfDoc = await PDFDocument.create();
     const embedded = await pdfDoc.embedPng(pngBytes);
     const page = pdfDoc.addPage([embedded.width, embedded.height]);
@@ -223,13 +230,62 @@ async function convertImageFormat(file, targetExt, quality = 0.88) {
   });
 }
 
+// Helper: Render PDF pages to PNG or JPG using Mozilla pdfjs-dist
+async function convertPdfToImages(file, targetExt, quality = 0.92) {
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+  const pdf = await loadingTask.promise;
+  const totalPages = pdf.numPages;
+  const baseName = getBaseName(file.name);
+  const mime = targetExt === 'jpg' ? 'image/jpeg' : 'image/png';
+
+  const renderedPages = [];
+  for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    const page = await pdf.getPage(pageNum);
+    const viewport = page.getViewport({ scale: 2.0 }); // High-DPI 2x render
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(viewport.width);
+    canvas.height = Math.floor(viewport.height);
+
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+    renderedPages.push({
+      name: `${baseName}-page-${String(pageNum).padStart(2, '0')}.${targetExt}`,
+      blob,
+    });
+  }
+
+  // Single-page PDF -> direct image download
+  if (renderedPages.length === 1) {
+    return {
+      blob: renderedPages[0].blob,
+      outputName: `${baseName}.${targetExt}`,
+    };
+  }
+
+  // Multi-page PDF -> bundle all rendered pages into a ZIP archive
+  const zip = new JSZip();
+  renderedPages.forEach((p) => zip.file(p.name, p.blob));
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  return {
+    blob: zipBlob,
+    outputName: `${baseName}-${targetExt}-pages.zip`,
+  };
+}
+
 export async function convertFile(file, targetFormat, options = {}) {
   const category = detectFileCategory(file);
   const baseName = getBaseName(file.name);
   const targetExt = targetFormat.ext;
   const outputName = `${baseName}.${targetExt}`;
 
-  // 1. IMAGE CONVERSIONS
+  // 1. IMAGE CONVERSIONS (PNG/JPG/WEBP -> PDF or other image formats)
   if (category === 'image') {
     const blob = await convertImageFormat(file, targetExt, options.quality ?? 0.88);
     return { blob, outputName };
@@ -290,41 +346,41 @@ export async function convertFile(file, targetFormat, options = {}) {
     }
   }
 
-  // 4. PDF CONVERSIONS
+  // 4. PDF CONVERSIONS (PDF -> PNG, JPG, Clean PDF, TXT, JSON)
   if (category === 'pdf') {
-    const arrayBuffer = await file.arrayBuffer();
-    const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+    if (targetExt === 'png' || targetExt === 'jpg') {
+      return await convertPdfToImages(file, targetExt, options.quality ?? 0.92);
+    }
 
+    const arrayBuffer = await file.arrayBuffer();
     if (targetFormat.id === 'pdf-optimized') {
+      const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
       const cleanBytes = await pdfDoc.save({ useObjectStreams: true });
       return { blob: new Blob([cleanBytes], { type: 'application/pdf' }), outputName };
     }
 
-    const meta = {
-      fileName: file.name,
-      pageCount: pdfDoc.getPageCount(),
-      title: pdfDoc.getTitle() || baseName,
-      author: pdfDoc.getAuthor() || 'Unspecified',
-      pages: pdfDoc.getPages().map((p, idx) => {
-        const { width, height } = p.getSize();
-        return { page: idx + 1, widthPt: Math.round(width), heightPt: Math.round(height) };
-      }),
-    };
+    // Extract real text per page using pdfjs-dist
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    const pagesData = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const textContent = await page.getTextContent();
+      const pageText = textContent.items.map((item) => item.str).join(' ');
+      pagesData.push({ page: i, text: pageText });
+    }
 
     if (targetExt === 'json') {
       return {
-        blob: new Blob([JSON.stringify(meta, null, 2)], { type: 'application/json' }),
+        blob: new Blob(
+          [JSON.stringify({ fileName: file.name, pageCount: pdf.numPages, pages: pagesData }, null, 2)],
+          { type: 'application/json' }
+        ),
         outputName,
       };
     }
-    if (targetExt === 'html') {
-      const html = `<!doctype html><html><head><meta charset="utf-8"><title>${meta.title}</title></head><body style="font-family:system-ui,sans-serif;max-width:720px;margin:40px auto;"><h1>${meta.title}</h1><p>Pages: ${meta.pageCount}</p><pre>${JSON.stringify(meta, null, 2)}</pre></body></html>`;
-      return { blob: new Blob([html], { type: 'text/html' }), outputName };
-    }
-    const summaryText = `Document: ${meta.title}\nPages: ${meta.pageCount}\n\nPage Dimensions (pt):\n${meta.pages
-      .map((p) => `Page ${p.page}: ${p.widthPt} x ${p.heightPt} pt`)
-      .join('\n')}`;
-    return { blob: new Blob([summaryText], { type: 'text/plain;charset=utf-8' }), outputName };
+
+    const fullText = pagesData.map((p) => `--- Page ${p.page} ---\n${p.text}`).join('\n\n');
+    return { blob: new Blob([fullText], { type: 'text/plain;charset=utf-8' }), outputName };
   }
 
   // 5. TEXT / MARKDOWN / JSON / HTML / GENERIC
@@ -357,7 +413,6 @@ export async function compressFile(file, compressionPercent) {
   const ext = getFileExtension(file.name);
   const ratio = Math.min(0.9, Math.max(0.1, compressionPercent / 100));
 
-  // Image compression via Canvas downscaling + quality scaling
   if (category === 'image') {
     const img = await loadImageFromFile(file);
     const scaleFactor = Math.max(0.32, 1 - ratio * 0.62);
@@ -383,7 +438,6 @@ export async function compressFile(file, compressionPercent) {
     };
   }
 
-  // PDF stream & object compression
   if (category === 'pdf') {
     const arrayBuffer = await file.arrayBuffer();
     const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
@@ -400,7 +454,6 @@ export async function compressFile(file, compressionPercent) {
     };
   }
 
-  // Text / JSON / CSV whitespace & minification compression
   if (category === 'text' || ext === 'csv') {
     const text = await file.text();
     let compacted = text;
@@ -421,7 +474,6 @@ export async function compressFile(file, compressionPercent) {
     };
   }
 
-  // Fallback: Re-package cleanly in RAM
   const buffer = await file.arrayBuffer();
   return {
     blob: new Blob([buffer], { type: file.type || 'application/octet-stream' }),
