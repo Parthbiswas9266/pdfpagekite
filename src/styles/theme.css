@@ -1,0 +1,104 @@
+/* ==========================================================================
+   PDFPageKite — Centralized Design Tokens (Palette & Typography)
+   Swap colors or font families right here without touching components.
+   ========================================================================== */
+:root {
+  /* Color Palette: Editorial Ink & Terracotta */
+  --bg-page: #FAF9F6;
+  --bg-surface: #FFFFFF;
+  --bg-surface-muted: #F4F2EC;
+  --bg-glass: rgba(250, 249, 246, 0.88);
+  --bg-glass-hover: rgba(255, 255, 255, 0.96);
+
+  --accent-primary: #D95D39;
+  --accent-primary-hover: #C24E2C;
+  --accent-primary-tint: rgba(217, 93, 57, 0.08);
+  --accent-primary-border: rgba(217, 93, 57, 0.35);
+
+  --accent-secondary: #2D3142;
+  --text-primary: #222222;
+  --text-secondary: #5C5F66;
+  --text-muted: #8A8D93;
+
+  --border-subtle: #E6E4DD;
+  --border-strong: #D2CFC4;
+
+  --status-success: #2A7B5C;
+  --status-success-bg: rgba(42, 123, 92, 0.1);
+
+  /* Typography: Expressive Neo-Grotesque */
+  --font-display: 'Bricolage Grotesque', system-ui, -apple-system, sans-serif;
+  --font-body: 'Work Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  /* Radii & Shadows */
+  --radius-window: 16px;
+  --radius-card: 12px;
+  --radius-pill: 999px;
+  --shadow-window: 0 24px 64px -16px rgba(34, 34, 34, 0.16), 0 4px 16px -4px rgba(34, 34, 34, 0.06);
+  --shadow-hover: 0 10px 24px -8px rgba(217, 93, 57, 0.18);
+}
+
+/* Base Reset */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  min-height: 100vh;
+  font-family: var(--font-body);
+  color: var(--text-primary);
+  background-color: var(--bg-page);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Tactile Hover Micro-Interaction (Scale + Color Tint + Backdrop Blur) */
+.tactile-item {
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    color 0.2s ease;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.tactile-item:hover:not(:disabled) {
+  transform: scale(1.022);
+  background-color: var(--bg-glass-hover);
+  border-color: var(--accent-primary-border);
+  box-shadow: var(--shadow-hover);
+}
+
+.tactile-item:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+.tactile-cta {
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 0.2s ease,
+    box-shadow 0.22s ease;
+}
+
+.tactile-cta:hover:not(:disabled) {
+  transform: scale(1.024);
+  background-color: var(--accent-primary-hover);
+  box-shadow: 0 10px 24px -6px rgba(217, 93, 57, 0.38);
+}
+
+.tactile-cta:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Tabular Numbers for Byte Readouts */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
