@@ -17,6 +17,11 @@ concurrency:
 
 jobs:
   build:
+
+    if: github.repository == 'Parthbiswas9266/pdfpagekite'
+    runs-on: ubuntu-latest
+    steps:
+    
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
