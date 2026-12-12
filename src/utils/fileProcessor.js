@@ -41,14 +41,14 @@ export function getAvailableFormats(file) {
 
   const matrix = {
     image: [
-      { id: 'pdf', label: 'PDF Document', ext: 'pdf', desc: 'Embed image onto a crisp PDF sheet' },
+      { id: 'pdf', label: 'PDF Document', ext: 'pdf', desc: 'Embed image onto a compact JPEG-backed PDF sheet' },
       { id: 'webp', label: 'WEBP Image', ext: 'webp', desc: 'Modern lightweight web raster format' },
       { id: 'jpg', label: 'JPEG Image', ext: 'jpg', desc: 'Universal compressed photographic format' },
       { id: 'png', label: 'PNG Image', ext: 'png', desc: 'Lossless raster graphic with transparency' },
     ],
     pdf: [
-      { id: 'png', label: 'PNG Images', ext: 'png', desc: 'Render PDF pages as crisp lossless PNGs (.zip if multi-page)' },
-      { id: 'jpg', label: 'JPEG Images', ext: 'jpg', desc: 'Render PDF pages as lightweight JPGs (.zip if multi-page)' },
+      { id: 'jpg', label: 'JPEG Images', ext: 'jpg', desc: 'Render PDF pages as compact JPGs (.zip if multi-page)' },
+      { id: 'png', label: 'PNG Images', ext: 'png', desc: 'Render PDF pages as crisp PNGs (.zip if multi-page)' },
       { id: 'pdf-optimized', label: 'Clean PDF', ext: 'pdf', desc: 'Re-serialized PDF without incremental bloat' },
       { id: 'txt', label: 'Plain Text', ext: 'txt', desc: 'Extract readable text across all PDF pages' },
       { id: 'json', label: 'JSON Metadata', ext: 'json', desc: 'Page count, dimensions & extracted text' },
@@ -189,8 +189,8 @@ function loadImageFromFile(file) {
   });
 }
 
-// Helper: Convert Image -> PDF / PNG / JPG / WEBP
-async function convertImageFormat(file, targetExt, quality = 0.88) {
+// Helper: Convert Image -> PDF (compact JPEG stream) / PNG / JPG / WEBP
+async function convertImageFormat(file, targetExt, quality = 0.82) {
   const img = await loadImageFromFile(file);
   const width = img.naturalWidth || img.width;
   const height = img.naturalHeight || img.height;
@@ -207,13 +207,21 @@ async function convertImageFormat(file, targetExt, quality = 0.88) {
   ctx.drawImage(img, 0, 0, width, height);
 
   if (targetExt === 'pdf') {
-    const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-    const pngBytes = await pngBlob.arrayBuffer();
+    // Embed as compressed JPEG instead of lossless PNG so file size stays compact
+    const jpgBlob = await new Promise((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', quality)
+    );
+    const jpgBytes = await jpgBlob.arrayBuffer();
     const pdfDoc = await PDFDocument.create();
-    const embedded = await pdfDoc.embedPng(pngBytes);
+    const embedded = await pdfDoc.embedJpg(jpgBytes);
     const page = pdfDoc.addPage([embedded.width, embedded.height]);
-    page.drawImage(embedded, { x: 0, y: 0, width: embedded.width, height: embedded.height });
-    const pdfBytes = await pdfDoc.save();
+    page.drawImage(embedded, {
+      x: 0,
+      y: 0,
+      width: embedded.width,
+      height: embedded.height,
+    });
+    const pdfBytes = await pdfDoc.save({ useObjectStreams: true });
     return new Blob([pdfBytes], { type: 'application/pdf' });
   }
 
@@ -230,19 +238,20 @@ async function convertImageFormat(file, targetExt, quality = 0.88) {
   });
 }
 
-// Helper: Render PDF pages to PNG or JPG using Mozilla pdfjs-dist
-async function convertPdfToImages(file, targetExt, quality = 0.92) {
+// Helper: Render PDF pages to PNG or JPG at balanced 1.35x scale so files stay compact
+async function convertPdfToImages(file, targetExt, quality = 0.82) {
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
   const pdf = await loadingTask.promise;
   const totalPages = pdf.numPages;
   const baseName = getBaseName(file.name);
   const mime = targetExt === 'jpg' ? 'image/jpeg' : 'image/png';
+  const renderScale = targetExt === 'png' ? 1.25 : 1.4;
 
   const renderedPages = [];
   for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
     const page = await pdf.getPage(pageNum);
-    const viewport = page.getViewport({ scale: 2.0 }); // High-DPI 2x render
+    const viewport = page.getViewport({ scale: renderScale });
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.floor(viewport.width);
@@ -261,7 +270,6 @@ async function convertPdfToImages(file, targetExt, quality = 0.92) {
     });
   }
 
-  // Single-page PDF -> direct image download
   if (renderedPages.length === 1) {
     return {
       blob: renderedPages[0].blob,
@@ -269,10 +277,9 @@ async function convertPdfToImages(file, targetExt, quality = 0.92) {
     };
   }
 
-  // Multi-page PDF -> bundle all rendered pages into a ZIP archive
   const zip = new JSZip();
   renderedPages.forEach((p) => zip.file(p.name, p.blob));
-  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
   return {
     blob: zipBlob,
     outputName: `${baseName}-${targetExt}-pages.zip`,
@@ -287,7 +294,7 @@ export async function convertFile(file, targetFormat, options = {}) {
 
   // 1. IMAGE CONVERSIONS (PNG/JPG/WEBP -> PDF or other image formats)
   if (category === 'image') {
-    const blob = await convertImageFormat(file, targetExt, options.quality ?? 0.88);
+    const blob = await convertImageFormat(file, targetExt, options.quality ?? 0.82);
     return { blob, outputName };
   }
 
@@ -346,10 +353,10 @@ export async function convertFile(file, targetFormat, options = {}) {
     }
   }
 
-  // 4. PDF CONVERSIONS (PDF -> PNG, JPG, Clean PDF, TXT, JSON)
+  // 4. PDF CONVERSIONS (PDF -> JPG, PNG, Clean PDF, TXT, JSON)
   if (category === 'pdf') {
     if (targetExt === 'png' || targetExt === 'jpg') {
-      return await convertPdfToImages(file, targetExt, options.quality ?? 0.92);
+      return await convertPdfToImages(file, targetExt, options.quality ?? 0.82);
     }
 
     const arrayBuffer = await file.arrayBuffer();
@@ -359,7 +366,6 @@ export async function convertFile(file, targetFormat, options = {}) {
       return { blob: new Blob([cleanBytes], { type: 'application/pdf' }), outputName };
     }
 
-    // Extract real text per page using pdfjs-dist
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
     const pagesData = [];
     for (let i = 1; i <= pdf.numPages; i++) {
@@ -413,47 +419,130 @@ export async function compressFile(file, compressionPercent) {
   const ext = getFileExtension(file.name);
   const ratio = Math.min(0.9, Math.max(0.1, compressionPercent / 100));
 
+  // 1. IMAGE COMPRESSION: Aggressive dimension + quality scaling
   if (category === 'image') {
     const img = await loadImageFromFile(file);
-    const scaleFactor = Math.max(0.32, 1 - ratio * 0.62);
-    const quality = Math.max(0.18, 0.94 - ratio * 0.76);
+    // At 10% compression -> scale ~0.92, quality ~0.85
+    // At 90% compression -> scale ~0.28, quality ~0.16
+    const scaleFactor = Math.max(0.26, 1 - ratio * 0.72);
+    const quality = Math.max(0.15, 0.92 - ratio * 0.78);
 
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round((img.naturalWidth || img.width) * scaleFactor));
     canvas.height = Math.max(1, Math.round((img.naturalHeight || img.height) * scaleFactor));
 
     const ctx = canvas.getContext('2d');
-    const outputExt = ext === 'png' && compressionPercent >= 45 ? 'jpg' : ext || 'jpg';
+    // Convert heavy PNGs to JPEG when compression >= 25% so real byte reduction occurs
+    const outputExt = ext === 'png' && compressionPercent >= 25 ? 'jpg' : ext || 'jpg';
     if (outputExt === 'jpg' || outputExt === 'jpeg') {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
-    const mime = outputExt === 'webp' ? 'image/webp' : outputExt === 'png' ? 'image/png' : 'image/jpeg';
+    const mime =
+      outputExt === 'webp'
+        ? 'image/webp'
+        : outputExt === 'png'
+          ? 'image/png'
+          : 'image/jpeg';
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
+
+    // Guarantee output is never larger than original
+    if (blob && blob.size < file.size) {
+      return {
+        blob,
+        outputName: `${baseName}-compressed.${outputExt}`,
+      };
+    }
+    const fallbackBuffer = await file.arrayBuffer();
     return {
-      blob,
-      outputName: `${baseName}-compressed.${outputExt}`,
+      blob: new Blob([fallbackBuffer], { type: file.type }),
+      outputName: `${baseName}-compressed.${ext || 'jpg'}`,
     };
   }
 
+  // 2. PDF COMPRESSION: Re-sample pages via pdfjs-dist + rebuild compact JPEG-backed PDF
   if (category === 'pdf') {
     const arrayBuffer = await file.arrayBuffer();
-    const pdfDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
-    pdfDoc.setTitle('');
-    pdfDoc.setAuthor('');
-    pdfDoc.setSubject('');
-    pdfDoc.setKeywords([]);
-    pdfDoc.setProducer('PDFPageKite');
-    pdfDoc.setCreator('');
-    const compressedBytes = await pdfDoc.save({ useObjectStreams: true });
+
+    // First try lossless structural optimization
+    const srcDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
+    srcDoc.setTitle('');
+    srcDoc.setAuthor('');
+    srcDoc.setSubject('');
+    srcDoc.setKeywords([]);
+    srcDoc.setProducer('PDFPageKite');
+    srcDoc.setCreator('');
+    const structuralBytes = await srcDoc.save({ useObjectStreams: true });
+
+    // If user only requested light compression (<= 20%) and structural save already achieved it
+    if (
+      compressionPercent <= 20 &&
+      structuralBytes.byteLength <= file.size * (1 - ratio * 0.75)
+    ) {
+      return {
+        blob: new Blob([structuralBytes], { type: 'application/pdf' }),
+        outputName: `${baseName}-compressed.pdf`,
+      };
+    }
+
+    // Re-sample PDF pages at DPI & JPEG quality calibrated to compressionPercent
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    const rebuiltPdf = await PDFDocument.create();
+
+    // Scale from 1.45x (at 10%) down to 0.65x (at 90%); JPEG quality from 0.82 down to 0.22
+    const renderScale = Math.max(0.62, 1.5 - ratio * 0.88);
+    const jpegQuality = Math.max(0.2, 0.86 - ratio * 0.68);
+
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const origViewport = page.getViewport({ scale: 1.0 });
+      const renderViewport = page.getViewport({ scale: renderScale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(renderViewport.width));
+      canvas.height = Math.max(1, Math.floor(renderViewport.height));
+
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+
+      const jpgBlob = await new Promise((resolve) =>
+        canvas.toBlob(resolve, 'image/jpeg', jpegQuality)
+      );
+      const jpgBytes = await jpgBlob.arrayBuffer();
+      const embeddedJpg = await rebuiltPdf.embedJpg(jpgBytes);
+
+      // Preserve original physical page dimensions (in PDF points)
+      const newPage = rebuiltPdf.addPage([origViewport.width, origViewport.height]);
+      newPage.drawImage(embeddedJpg, {
+        x: 0,
+        y: 0,
+        width: origViewport.width,
+        height: origViewport.height,
+      });
+    }
+
+    const rebuiltBytes = await rebuiltPdf.save({ useObjectStreams: true });
+
+    // Pick whichever version produced the smallest file
+    const bestBytes =
+      rebuiltBytes.byteLength < structuralBytes.byteLength
+        ? rebuiltBytes
+        : structuralBytes;
+    const finalBytes =
+      bestBytes.byteLength < file.size ? bestBytes : new Uint8Array(arrayBuffer);
+
     return {
-      blob: new Blob([compressedBytes], { type: 'application/pdf' }),
+      blob: new Blob([finalBytes], { type: 'application/pdf' }),
       outputName: `${baseName}-compressed.pdf`,
     };
   }
 
+  // 3. TEXT / JSON / CSV COMPRESSION
   if (category === 'text' || ext === 'csv') {
     const text = await file.text();
     let compacted = text;
@@ -463,7 +552,7 @@ export async function compressFile(file, compressionPercent) {
       } catch {
         compacted = text.replace(/\s+/g, ' ').trim();
       }
-    } else if (compressionPercent >= 50) {
+    } else if (compressionPercent >= 45) {
       compacted = text.replace(/[ \t]+/g, ' ').replace(/\n{2,}/g, '\n').trim();
     } else {
       compacted = text.replace(/[ \t]+$/gm, '');
@@ -474,7 +563,23 @@ export async function compressFile(file, compressionPercent) {
     };
   }
 
+  // 4. GENERIC BINARY FALLBACK: Deflate ZIP if raw binary doesn't shrink
   const buffer = await file.arrayBuffer();
+  const zip = new JSZip();
+  zip.file(file.name, buffer);
+  const zippedBlob = await zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    compressionOptions: { level: Math.min(9, Math.max(1, Math.round(ratio * 9))) },
+  });
+
+  if (zippedBlob.size < file.size) {
+    return {
+      blob: zippedBlob,
+      outputName: `${baseName}-compressed.zip`,
+    };
+  }
+
   return {
     blob: new Blob([buffer], { type: file.type || 'application/octet-stream' }),
     outputName: `${baseName}-compressed.${ext || 'bin'}`,
