@@ -47,8 +47,8 @@ export function getAvailableFormats(file) {
       { id: 'png', label: 'PNG Image', ext: 'png', desc: 'Lossless raster graphic with transparency' },
     ],
     pdf: [
-      { id: 'jpg', label: 'JPEG Images', ext: 'jpg', desc: 'Render PDF pages as compact JPGs (.zip if multi-page)' },
-      { id: 'png', label: 'PNG Images', ext: 'png', desc: 'Render PDF pages as crisp PNGs (.zip if multi-page)' },
+      { id: 'jpg', label: 'JPEG Images', ext: 'jpg', desc: 'Render PDF pages as separate JPGs or a .zip archive' },
+      { id: 'png', label: 'PNG Images', ext: 'png', desc: 'Render PDF pages as separate PNGs or a .zip archive' },
       { id: 'pdf-optimized', label: 'Clean PDF', ext: 'pdf', desc: 'Re-serialized PDF without incremental bloat' },
       { id: 'txt', label: 'Plain Text', ext: 'txt', desc: 'Extract readable text across all PDF pages' },
       { id: 'json', label: 'JSON Metadata', ext: 'json', desc: 'Page count, dimensions & extracted text' },
@@ -207,7 +207,6 @@ async function convertImageFormat(file, targetExt, quality = 0.82) {
   ctx.drawImage(img, 0, 0, width, height);
 
   if (targetExt === 'pdf') {
-    // Embed as compressed JPEG instead of lossless PNG so file size stays compact
     const jpgBlob = await new Promise((resolve) =>
       canvas.toBlob(resolve, 'image/jpeg', quality)
     );
@@ -238,7 +237,7 @@ async function convertImageFormat(file, targetExt, quality = 0.82) {
   });
 }
 
-// Helper: Render PDF pages to PNG or JPG at balanced 1.35x scale so files stay compact
+// Helper: Render PDF pages to PNG or JPG and return both individual files and a ZIP archive
 async function convertPdfToImages(file, targetExt, quality = 0.82) {
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
@@ -265,24 +264,33 @@ async function convertPdfToImages(file, targetExt, quality = 0.82) {
 
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
     renderedPages.push({
-      name: `${baseName}-page-${String(pageNum).padStart(2, '0')}.${targetExt}`,
+      name:
+        totalPages === 1
+          ? `${baseName}.${targetExt}`
+          : `${baseName}-page-${String(pageNum).padStart(2, '0')}.${targetExt}`,
       blob,
+      size: blob.size,
     });
   }
 
+  // Single-page PDF -> direct single image
   if (renderedPages.length === 1) {
     return {
       blob: renderedPages[0].blob,
-      outputName: `${baseName}.${targetExt}`,
+      outputName: renderedPages[0].name,
+      files: renderedPages,
     };
   }
 
+  // Multi-page PDF -> return both individual page files AND an optional ZIP bundle
   const zip = new JSZip();
   renderedPages.forEach((p) => zip.file(p.name, p.blob));
   const zipBlob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
+
   return {
     blob: zipBlob,
     outputName: `${baseName}-${targetExt}-pages.zip`,
+    files: renderedPages,
   };
 }
 
@@ -422,8 +430,6 @@ export async function compressFile(file, compressionPercent) {
   // 1. IMAGE COMPRESSION: Aggressive dimension + quality scaling
   if (category === 'image') {
     const img = await loadImageFromFile(file);
-    // At 10% compression -> scale ~0.92, quality ~0.85
-    // At 90% compression -> scale ~0.28, quality ~0.16
     const scaleFactor = Math.max(0.26, 1 - ratio * 0.72);
     const quality = Math.max(0.15, 0.92 - ratio * 0.78);
 
@@ -432,7 +438,6 @@ export async function compressFile(file, compressionPercent) {
     canvas.height = Math.max(1, Math.round((img.naturalHeight || img.height) * scaleFactor));
 
     const ctx = canvas.getContext('2d');
-    // Convert heavy PNGs to JPEG when compression >= 25% so real byte reduction occurs
     const outputExt = ext === 'png' && compressionPercent >= 25 ? 'jpg' : ext || 'jpg';
     if (outputExt === 'jpg' || outputExt === 'jpeg') {
       ctx.fillStyle = '#FFFFFF';
@@ -448,7 +453,6 @@ export async function compressFile(file, compressionPercent) {
           : 'image/jpeg';
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
 
-    // Guarantee output is never larger than original
     if (blob && blob.size < file.size) {
       return {
         blob,
@@ -466,7 +470,6 @@ export async function compressFile(file, compressionPercent) {
   if (category === 'pdf') {
     const arrayBuffer = await file.arrayBuffer();
 
-    // First try lossless structural optimization
     const srcDoc = await PDFDocument.load(arrayBuffer, { ignoreEncryption: true });
     srcDoc.setTitle('');
     srcDoc.setAuthor('');
@@ -476,7 +479,6 @@ export async function compressFile(file, compressionPercent) {
     srcDoc.setCreator('');
     const structuralBytes = await srcDoc.save({ useObjectStreams: true });
 
-    // If user only requested light compression (<= 20%) and structural save already achieved it
     if (
       compressionPercent <= 20 &&
       structuralBytes.byteLength <= file.size * (1 - ratio * 0.75)
@@ -487,11 +489,9 @@ export async function compressFile(file, compressionPercent) {
       };
     }
 
-    // Re-sample PDF pages at DPI & JPEG quality calibrated to compressionPercent
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
     const rebuiltPdf = await PDFDocument.create();
 
-    // Scale from 1.45x (at 10%) down to 0.65x (at 90%); JPEG quality from 0.82 down to 0.22
     const renderScale = Math.max(0.62, 1.5 - ratio * 0.88);
     const jpegQuality = Math.max(0.2, 0.86 - ratio * 0.68);
 
@@ -516,7 +516,6 @@ export async function compressFile(file, compressionPercent) {
       const jpgBytes = await jpgBlob.arrayBuffer();
       const embeddedJpg = await rebuiltPdf.embedJpg(jpgBytes);
 
-      // Preserve original physical page dimensions (in PDF points)
       const newPage = rebuiltPdf.addPage([origViewport.width, origViewport.height]);
       newPage.drawImage(embeddedJpg, {
         x: 0,
@@ -528,7 +527,6 @@ export async function compressFile(file, compressionPercent) {
 
     const rebuiltBytes = await rebuiltPdf.save({ useObjectStreams: true });
 
-    // Pick whichever version produced the smallest file
     const bestBytes =
       rebuiltBytes.byteLength < structuralBytes.byteLength
         ? rebuiltBytes

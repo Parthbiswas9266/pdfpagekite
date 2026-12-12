@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Loader2,
   Trash2,
+  FolderArchive,
 } from 'lucide-react';
 import {
   convertFile,
@@ -15,29 +16,35 @@ import {
   getFileExtension,
 } from '../utils/fileProcessor.js';
 
+function revokeResultUrls(res) {
+  if (!res) return;
+  if (res.url) URL.revokeObjectURL(res.url);
+  if (Array.isArray(res.files)) {
+    res.files.forEach((f) => {
+      if (f.url) URL.revokeObjectURL(f.url);
+    });
+  }
+}
+
 export default function ConvertPanel({ file, onReset }) {
   const availableFormats = useMemo(() => getAvailableFormats(file), [file]);
   const [selectedFormat, setSelectedFormat] = useState(availableFormats[0] || null);
-  const [imageQuality, setImageQuality] = useState(88);
+  const [imageQuality, setImageQuality] = useState(82);
   const [status, setStatus] = useState('idle'); // 'idle' | 'converting' | 'done' | 'error'
   const [errorMsg, setErrorMsg] = useState('');
-  const [result, setResult] = useState(null); // { url, outputName, size }
+  const [result, setResult] = useState(null); // { url, outputName, size, files? }
 
   useEffect(() => {
     setSelectedFormat(availableFormats[0] || null);
     setStatus('idle');
     setErrorMsg('');
-    if (result?.url) {
-      URL.revokeObjectURL(result.url);
-    }
+    revokeResultUrls(result);
     setResult(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [file, availableFormats]);
 
   useEffect(() => {
-    return () => {
-      if (result?.url) URL.revokeObjectURL(result.url);
-    };
+    return () => revokeResultUrls(result);
   }, [result]);
 
   const handleConvert = async () => {
@@ -45,22 +52,28 @@ export default function ConvertPanel({ file, onReset }) {
     setStatus('converting');
     setErrorMsg('');
 
-    if (result?.url) {
-      URL.revokeObjectURL(result.url);
-      setResult(null);
-    }
+    revokeResultUrls(result);
+    setResult(null);
 
     try {
-      // Brief frame yield so the local spinner renders smoothly
       await new Promise((r) => setTimeout(r, 240));
-      const { blob, outputName } = await convertFile(file, selectedFormat, {
+      const { blob, outputName, files } = await convertFile(file, selectedFormat, {
         quality: imageQuality / 100,
       });
       const url = URL.createObjectURL(blob);
+      const mappedFiles = Array.isArray(files)
+        ? files.map((f) => ({
+            name: f.name,
+            size: f.size,
+            url: URL.createObjectURL(f.blob),
+          }))
+        : null;
+
       setResult({
         url,
         outputName,
         size: blob.size,
+        files: mappedFiles,
       });
       setStatus('done');
     } catch (err) {
@@ -69,10 +82,23 @@ export default function ConvertPanel({ file, onReset }) {
     }
   };
 
+  // Trigger separate downloads for each rendered page with a 180ms stagger so browsers allow all files
+  const handleDownloadAllSeparately = () => {
+    if (!result?.files) return;
+    result.files.forEach((item, index) => {
+      setTimeout(() => {
+        const a = document.createElement('a');
+        a.href = item.url;
+        a.download = item.name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }, index * 180);
+    });
+  };
+
   const handleWipeMemory = () => {
-    if (result?.url) {
-      URL.revokeObjectURL(result.url);
-    }
+    revokeResultUrls(result);
     setResult(null);
     setStatus('idle');
     onReset();
@@ -80,6 +106,11 @@ export default function ConvertPanel({ file, onReset }) {
 
   const showQualitySlider =
     selectedFormat && (selectedFormat.ext === 'jpg' || selectedFormat.ext === 'webp');
+
+  const isMultiFile = result?.files && result.files.length > 1;
+  const totalSeparateBytes = isMultiFile
+    ? result.files.reduce((acc, f) => acc + f.size, 0)
+    : result?.size || 0;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -390,76 +421,172 @@ export default function ConvertPanel({ file, onReset }) {
             backgroundColor: 'var(--status-success-bg)',
             border: '1px solid rgba(42, 123, 92, 0.28)',
             display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '12px',
+            flexDirection: 'column',
+            gap: '14px',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <CheckCircle2 size={20} style={{ color: 'var(--status-success)', flexShrink: 0 }} />
-            <div>
-              <p style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--text-primary)' }}>
-                {result.outputName}
-              </p>
-              <p
-                className="tabular"
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <CheckCircle2 size={20} style={{ color: 'var(--status-success)', flexShrink: 0 }} />
+              <div>
+                <p style={{ fontWeight: 600, fontSize: '0.92rem', color: 'var(--text-primary)' }}>
+                  {isMultiFile
+                    ? `${result.files.length} Pages Converted (${selectedFormat.ext.toUpperCase()})`
+                    : result.outputName}
+                </p>
+                <p
+                  className="tabular"
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.76rem',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  Ready • {formatBytes(totalSeparateBytes)} total generated locally
+                </p>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' }}>
+              {isMultiFile ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadAllSeparately}
+                    className="tactile-cta"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      padding: '10px 16px',
+                      borderRadius: '10px',
+                      border: 'none',
+                      backgroundColor: 'var(--accent-primary)',
+                      color: '#FFFFFF',
+                      fontWeight: 600,
+                      fontSize: '0.86rem',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Download size={16} />
+                    Download All ({result.files.length} Files)
+                  </button>
+
+                  <a
+                    href={result.url}
+                    download={result.outputName}
+                    className="tactile-item"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '10px 14px',
+                      borderRadius: '10px',
+                      border: '1px solid var(--border-subtle)',
+                      backgroundColor: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                      textDecoration: 'none',
+                      fontWeight: 600,
+                      fontSize: '0.84rem',
+                    }}
+                  >
+                    <FolderArchive size={15} />
+                    ZIP ({formatBytes(result.size)})
+                  </a>
+                </>
+              ) : (
+                <a
+                  href={result.url}
+                  download={result.outputName}
+                  className="tactile-cta"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    padding: '10px 18px',
+                    borderRadius: '10px',
+                    backgroundColor: 'var(--accent-primary)',
+                    color: '#FFFFFF',
+                    textDecoration: 'none',
+                    fontWeight: 600,
+                    fontSize: '0.88rem',
+                  }}
+                >
+                  <Download size={16} />
+                  Download File
+                </a>
+              )}
+
+              <button
+                type="button"
+                onClick={handleWipeMemory}
+                title="Revoke Blob URLs from Browser RAM"
+                className="tactile-item"
                 style={{
-                  fontFamily: 'var(--font-mono)',
-                  fontSize: '0.76rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--border-subtle)',
+                  backgroundColor: 'var(--bg-surface)',
                   color: 'var(--text-secondary)',
+                  fontSize: '0.8rem',
+                  fontWeight: 500,
+                  cursor: 'pointer',
                 }}
               >
-                Ready • {formatBytes(result.size)} generated locally
-              </p>
+                <Trash2 size={15} />
+                Wipe RAM
+              </button>
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <a
-              href={result.url}
-              download={result.outputName}
-              className="tactile-cta"
+          {/* Individual Page Download Chips for Multi-Page PDFs */}
+          {isMultiFile && (
+            <div
               style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '7px',
-                padding: '10px 18px',
-                borderRadius: '10px',
-                backgroundColor: 'var(--accent-primary)',
-                color: '#FFFFFF',
-                textDecoration: 'none',
-                fontWeight: 600,
-                fontSize: '0.88rem',
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '6px',
+                paddingTop: '10px',
+                borderTop: '1px solid rgba(42, 123, 92, 0.18)',
               }}
             >
-              <Download size={16} />
-              Download File
-            </a>
-
-            <button
-              type="button"
-              onClick={handleWipeMemory}
-              title="Revoke Blob URL from Browser RAM"
-              className="tactile-item"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '10px 12px',
-                borderRadius: '10px',
-                border: '1px solid var(--border-subtle)',
-                backgroundColor: 'var(--bg-surface)',
-                color: 'var(--text-secondary)',
-                fontSize: '0.8rem',
-                fontWeight: 500,
-                cursor: 'pointer',
-              }}
-            >
-              <Trash2 size={15} />
-              Wipe RAM
-            </button>
-          </div>
+              {result.files.map((item) => (
+                <a
+                  key={item.name}
+                  href={item.url}
+                  download={item.name}
+                  className="tactile-item"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '5px 10px',
+                    borderRadius: '7px',
+                    backgroundColor: 'var(--bg-surface)',
+                    border: '1px solid var(--border-subtle)',
+                    color: 'var(--text-primary)',
+                    textDecoration: 'none',
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '0.74rem',
+                  }}
+                >
+                  <Download size={12} style={{ color: 'var(--accent-primary)' }} />
+                  {item.name} ({formatBytes(item.size)})
+                </a>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
